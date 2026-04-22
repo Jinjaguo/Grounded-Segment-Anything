@@ -8,6 +8,7 @@
 import torch
 import torch.nn.functional as F
 import torch.utils.checkpoint as checkpoint
+import inspect
 from torch import Tensor, nn
 from torchvision.ops.boxes import nms
 from transformers import BertConfig, BertModel, BertPreTrainedModel
@@ -24,9 +25,49 @@ class BertModelWarper(nn.Module):
         self.encoder = bert_model.encoder
         self.pooler = bert_model.pooler
 
-        self.get_extended_attention_mask = bert_model.get_extended_attention_mask
-        self.invert_attention_mask = bert_model.invert_attention_mask
-        self.get_head_mask = bert_model.get_head_mask
+        self._bert_get_extended_attention_mask = bert_model.get_extended_attention_mask
+        self._bert_invert_attention_mask = bert_model.invert_attention_mask
+        # `get_head_mask` was removed from newer `transformers` releases.
+        # Keep using the upstream implementation when present, otherwise fall
+        # back to a local compatibility implementation.
+        self.get_head_mask = getattr(bert_model, "get_head_mask", self._get_head_mask_compat)
+
+        attention_sig = inspect.signature(self._bert_get_extended_attention_mask)
+        self._extended_attention_mask_uses_dtype = "dtype" in attention_sig.parameters
+
+    def _convert_head_mask_to_5d(self, head_mask, num_hidden_layers):
+        """Match the legacy transformers head-mask expansion behavior."""
+        if head_mask.dim() == 1:
+            head_mask = head_mask.unsqueeze(0).unsqueeze(0).unsqueeze(-1).unsqueeze(-1)
+            head_mask = head_mask.expand(num_hidden_layers, -1, -1, -1, -1)
+        elif head_mask.dim() == 2:
+            head_mask = head_mask.unsqueeze(1).unsqueeze(-1).unsqueeze(-1)
+        else:
+            raise ValueError(
+                f"head_mask must have dim 1 or 2, but got shape {tuple(head_mask.shape)}"
+            )
+        return head_mask.to(dtype=self.embeddings.word_embeddings.weight.dtype)
+
+    def _get_head_mask_compat(self, head_mask, num_hidden_layers, is_attention_chunked=False):
+        if head_mask is not None:
+            head_mask = self._convert_head_mask_to_5d(head_mask, num_hidden_layers)
+            if is_attention_chunked:
+                head_mask = head_mask.unsqueeze(-1)
+        else:
+            head_mask = [None] * num_hidden_layers
+        return head_mask
+
+    def get_extended_attention_mask(self, attention_mask, input_shape, device):
+        if self._extended_attention_mask_uses_dtype:
+            return self._bert_get_extended_attention_mask(
+                attention_mask,
+                input_shape,
+                dtype=self.embeddings.word_embeddings.weight.dtype,
+            )
+        return self._bert_get_extended_attention_mask(attention_mask, input_shape, device)
+
+    def invert_attention_mask(self, encoder_attention_mask):
+        return self._bert_invert_attention_mask(encoder_attention_mask)
 
     def forward(
         self,

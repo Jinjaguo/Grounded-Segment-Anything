@@ -133,3 +133,7 @@ dmypy.json
 outputs/
 
 .idea/
+
+# Demo outputs
+groundingdino_annotated_image.jpg
+grounded_sam_annotated_image.jpg
