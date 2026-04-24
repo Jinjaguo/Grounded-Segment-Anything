@@ -114,6 +114,7 @@ def save_mask_data(output_dir, mask_list, box_list, label_list):
     mask_img = torch.zeros(mask_list.shape[-2:])
     for idx, mask in enumerate(mask_list):
         mask_img[mask.cpu().numpy()[0] == True] = value + idx + 1
+    np.save(os.path.join(output_dir, 'mask.npy'), mask_img.numpy().astype(np.uint16))
     plt.figure(figsize=(10, 10))
     plt.imshow(mask_img.numpy())
     plt.axis('off')
